@@ -6,6 +6,12 @@ export const config = {
   },
 };
 
+const ALLOWED_MODELS = new Set([
+  "gemini-3.5-flash-lite",
+  "gemini-3.5-flash",
+  "gemini-2.5-pro",
+]);
+
 function parseBody(req) {
   if (!req.body) return {};
   if (typeof req.body === "string") {
@@ -16,6 +22,15 @@ function parseBody(req) {
     }
   }
   return req.body;
+}
+
+function normalizeModel(rawModel) {
+  const cleaned = String(rawModel || "")
+    .trim()
+    .replace(/^models\//, "");
+
+  if (ALLOWED_MODELS.has(cleaned)) return cleaned;
+  return "gemini-3.5-flash-lite";
 }
 
 export default async function handler(req, res) {
@@ -32,12 +47,17 @@ export default async function handler(req, res) {
     const body = parseBody(req);
     const message = String(body.message || "").trim();
     const systemInstruction = String(body.systemInstruction || "").trim();
-    const model = body.model === "gemini-2.5-pro" ? "gemini-2.5-pro" : "gemini-2.5-flash";
+    const model = normalizeModel(body.model);
     const history = Array.isArray(body.history) ? body.history : [];
     const attachments = Array.isArray(body.attachments) ? body.attachments : [];
 
     const validAtts = attachments.filter(
-      (a) => a && typeof a.mimeType === "string" && typeof a.data === "string" && a.data.length > 0
+      (a) =>
+        a &&
+        typeof a.mimeType === "string" &&
+        a.mimeType.length > 0 &&
+        typeof a.data === "string" &&
+        a.data.length > 0
     );
 
     if (!message && validAtts.length === 0) {
@@ -53,26 +73,44 @@ export default async function handler(req, res) {
       }));
 
     const parts = validAtts.map((a) => ({
-      inlineData: { mimeType: a.mimeType, data: a.data },
+      inlineData: {
+        mimeType: a.mimeType,
+        data: a.data,
+      },
     }));
-    parts.push({ text: message || "Analisis lampiran ini dengan jelas." });
-    contents.push({ role: "user", parts });
 
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    parts.push({
+      text: message || "Analisis lampiran ini dengan jelas.",
+    });
+
+    contents.push({
+      role: "user",
+      parts,
+    });
+
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+      model
+    )}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
     const payload = {
       contents,
-      ...(systemInstruction ? { systemInstruction: { parts: [{ text: systemInstruction }] } } : {}),
+      ...(systemInstruction
+        ? { systemInstruction: { parts: [{ text: systemInstruction }] } }
+        : {}),
     };
 
-    const r = await fetch(endpoint, {
+    const response = await fetch(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
 
-    const data = await r.json().catch(() => ({}));
-    if (!r.ok) {
-      return res.status(r.status).json({ error: data?.error?.message || `Gemini HTTP ${r.status}` });
+    const data = await response.json().catch(() => ({}));
+
+    if (!response.ok) {
+      return res.status(response.status).json({
+        error: data?.error?.message || `Gemini HTTP ${response.status}`,
+      });
     }
 
     const reply =
@@ -83,6 +121,8 @@ export default async function handler(req, res) {
 
     return res.status(200).json({ reply, model });
   } catch (err) {
-    return res.status(500).json({ error: err?.message || "Gagal memproses permintaan." });
+    return res.status(500).json({
+      error: err?.message || "Gagal memproses permintaan.",
+    });
   }
 }
